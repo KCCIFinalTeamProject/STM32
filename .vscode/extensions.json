@@ -1,0 +1,6 @@
+{
+  "recommendations": [
+    "ms-vscode.cmake-tools",
+    "st-microelectronics.stm32-vscode-extension"
+  ]
+}

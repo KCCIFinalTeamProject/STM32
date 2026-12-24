@@ -1,0 +1,6 @@
+/build/
+/Debug/
+/cmake-build-*/
+/mx.scratch/
+Thumbs.db
+.DS_Store

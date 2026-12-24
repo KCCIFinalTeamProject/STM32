@@ -1,0 +1,13 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Flash Only",
+      "type": "process",
+      "command": "C:\\Program Files\\STMicroelectronics\\STM32Cube\\STM32CubeProgrammer\\bin\\STM32_Programmer_CLI.exe",
+      "args": ["-c", "port=SWD", "-w", "${workspaceFolder}/build/Debug/stmFinal.elf", "-v", "-rst"],
+      "problemMatcher": [],
+      "presentation": {"reveal": "always", "panel": "shared"}
+    }
+  ]
+}
