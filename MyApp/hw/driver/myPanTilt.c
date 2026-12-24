@@ -13,7 +13,6 @@
 #define CONTROL_INTERVAL_MS     20u   /* 50Hz PWM 프레임 동기 */
 #define SLEW_STEP_DEG10         54    /* 5.4deg/20ms = 270deg/s (0->270도 약 1.0초) */
 #define VEL_MAX_DEG10_PER_TICK  27    /* 2.7deg/20ms = 135deg/s (스틱 최대 시) */
-#define VEL_DEADZONE_RAW        80    /* 0.08 * 1000 */
 #define MANUAL_STEP_DEG10       68    /* PC A/D/W/S 한 번에 약 6.8deg (~50us) */
 #define HOLD_MS                 500u
 #define COMMAND_BUFFER_SIZE     32u
@@ -139,13 +138,6 @@ static int16_t stepToward(int16_t current, int16_t target, int16_t max_step)
     return current;
 }
 
-static bool isNeutralVel(int16_t pan, int16_t tilt)
-{
-    int32_t ap = (pan < 0) ? -(int32_t)pan : (int32_t)pan;
-    int32_t at = (tilt < 0) ? -(int32_t)tilt : (int32_t)tilt;
-    return (ap < VEL_DEADZONE_RAW) && (at < VEL_DEADZONE_RAW);
-}
-
 /* Jetson 12B 바이너리 CMD(0x01) 적용 */
 uint8_t panTiltApplyRemote(uint8_t mode, uint8_t flags, int16_t pan, int16_t tilt)
 {
@@ -164,8 +156,8 @@ uint8_t panTiltApplyRemote(uint8_t mode, uint8_t flags, int16_t pan, int16_t til
         return SERVO_STAT_ESTOP;
     }
     if (estop_latched) {
-        /* estop=0 이어도 VEL 모드면 중립 근처일 때만 해제 */
-        if (mode == SERVO_MODE_VEL && !isNeutralVel(pan, tilt)) {
+        /* estop=0 이어도 VEL 모드면 중립(0, 0)일 때만 해제 */
+        if (mode == SERVO_MODE_VEL && (pan != 0 || tilt != 0)) {
             return SERVO_STAT_ESTOP;
         }
         estop_latched = false;
@@ -200,8 +192,6 @@ uint8_t panTiltApplyRemote(uint8_t mode, uint8_t flags, int16_t pan, int16_t til
     case SERVO_MODE_VEL:
         vel_pan_raw = clampInt16(pan, -1000, 1000, &clamped);
         vel_tilt_raw = clampInt16(tilt, -1000, 1000, &clamped);
-        if (isNeutralVel(vel_pan_raw, 0)) vel_pan_raw = 0;
-        if (isNeutralVel(0, vel_tilt_raw)) vel_tilt_raw = 0;
         vel_mode_active = true;
         break;
     case SERVO_MODE_ANGLE:
