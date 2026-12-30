@@ -1,8 +1,8 @@
-# Pan/Tilt 서보 원격 제어 통신 프로토콜 (270° 서보 반영)
+# Pan/Tilt 서보 및 솔레노이드 원격 제어 통신 프로토콜 (270° 서보 + 12V 솔레노이드 발사 모드 반영)
 
-- **문서 버전**: `v1.1` (270° 서보 기준 반영)
-- **작성일**: `2026-12-24`
-- **적용 범위**: 단일 조이스틱(상/하/좌/우) 기반 2축 서보(Pan/Tilt, **270°**) 원격 제어
+- **문서 버전**: `v1.3` (270° 서보 + DC 12V 솔레노이드 TAU-0530T 단발/3점사/연사 100ms 반영)
+- **작성일**: `2026-12-29`
+- **적용 범위**: 단일 조이스틱(상/하/좌/우) 기반 2축 서보(Pan/Tilt, **270°**) + Raspberry Pi 4 GPIO 버튼 2개(발사 버튼 + 발사 모드 전환 버튼) 기반 **솔레노이드(`TAU-0530T`, 100 ms 간격)** 원격 제어
 - **중요 안내**: 본 프로토콜은 **ROS2와 완전히 독립된(Non-ROS2) 단독 통신 규격**입니다. 기존 ROS2 원격 제어 포트(`9000/9001`) 및 토픽과 분리되어 동작합니다.
 
 ---
@@ -11,8 +11,8 @@
 
 ```mermaid
 flowchart LR
-    PI["Raspberry Pi\n(조이스틱 입력)"] -->|"Wi-Fi / LAN\nUDP :5005 (UTF-8 JSON)\n30~50 Hz"| JET["Jetson Orin Nano\n(데드존·적분·워치독·중계)"]
-    JET -->|"UART1 /dev/ttyTHS1\n115200 8N1 (12B Binary + CRC16)\n50 Hz"| STM["STM32\n(하드 리미트·Slew-rate·PWM)"]
+    PI["Raspberry Pi 4\n(조이스틱 + 발사 버튼 + 모드 버튼)"] -->|"Wi-Fi / LAN\nUDP :5005 (UTF-8 JSON)\n30~50 Hz"| JET["Jetson Orin Nano\n(데드존·적분·워치독·중계)"]
+    JET -->|"UART1 /dev/ttyTHS1\n115200 8N1 (12B Binary + CRC16)\n50 Hz"| STM["STM32\n(하드 리미트·Slew-rate·PWM\n+ 솔레노이드 단발/3점사/연사 100ms)"]
     STM -.->|"STAT / ACK (12B Binary)"| JET
     JET -.->|"상태 응답 (JSON, 선택)"| PI
 ```
@@ -21,9 +21,9 @@ flowchart LR
 
 | 담당 | 입력 | 처리 책임 | 출력 |
 | --- | --- | --- | --- |
-| **Raspberry Pi** | 조이스틱 축 `(X, Y)` 및 버튼 | `-1.0 ~ +1.0` 정규화, `seq` 증가, `center`/`estop` 플래그 생성, 주기 송신(하트비트 겸용) | Jetson `UDP :5005` JSON 송신 |
-| **Jetson Orin Nano** | Pi UDP JSON, STM32 UART STAT | `seq` 역전 무시, 데드존 적용, `vel`/`abs` 모드 처리(목표 각도 계산), Pi 타임아웃(`300 ms`) 감시, 12B 프레임 패킹/CRC | STM32 `/dev/ttyTHS1` 12B 프레임 송신 (선택: Pi 상태 ACK) |
-| **STM32** | Jetson UART1 12B CMD | `SOF` 동기화, CRC-16 검증, 통신 타임아웃(`500 ms`) 감시, 기구 한계각 클램핑, Slew-rate 제한, 서보 PWM(50 Hz) 구동 | 서보 PWM(500~2500 µs), Jetson UART1 12B STAT/ACK |
+| **Raspberry Pi 4** | 조이스틱 축 `(X, Y)`, GPIO 발사 버튼(`BCM22`), GPIO 모드 전환 버튼(`BCM23`) | `-1.0 ~ +1.0` 정규화, `seq` 증가, `center`/`estop`/`fire`/`fire_mode`(`single`/`burst`/`auto`) 생성, 주기 송신(하트비트 겸용) | Jetson `UDP :5005` JSON 송신 |
+| **Jetson Orin Nano** | Pi UDP JSON, STM32 UART STAT | `seq` 역전 무시, 데드존 적용, `vel`/`abs` 모드 처리(목표 각도 계산), `fire` → `flags bit3` · `fire_mode` → `flags bit4..5` 매핑, Pi 타임아웃(`300 ms`) 감시, 12B 프레임 패킹/CRC | STM32 `/dev/ttyTHS1` 12B 프레임 송신 (선택: Pi 상태 ACK) |
+| **STM32** | Jetson UART1 12B CMD | `SOF` 동기화, CRC-16 검증, 통신 타임아웃(`500 ms`) 감시, 기구 한계각 클램핑, Slew-rate 제한, 서보 PWM(50 Hz) 및 **솔레노이드 100 ms ON / 100 ms OFF (단발·3점사·연사)** 구동 | 서보 PWM(500~2500 µs), 솔레노이드 GPIO(`PD14`), Jetson UART1 12B STAT/ACK |
 
 ---
 
@@ -65,6 +65,8 @@ flowchart LR
 | **최대 각속도 (`vel` 모드)** | `135.0 °/s` (`2.7 °/20ms`) | 필요 시 조정 (`VEL_MAX_DEG10_PER_TICK`) |
 | **Slew-rate 제한 (STM32)** | `5.4 °/20ms` (`270.0 °/s`) | 0°↔270° 약 1.0초 (`SLEW_STEP_DEG10`) |
 | **서보 PWM 규격** | `50 Hz` (`20 ms`), `500 ~ 2500 µs` | **`0.0° = 500 µs`, `135.0° = 1500 µs`, `270.0° = 2500 µs`** |
+| **솔레노이드 출력 핀** | STM32 `PD14` (Arduino `D10`), `Active-High` | `IRLZ44N` MOSFET + 플라이백 다이오드(`1N4007`) + 외부 DC 12V 필수 (`TAU-0530T`) |
+| **솔레노이드 작동 간격** | **`100 ms ON / 100 ms OFF`** (주기 `200 ms`, 5 Hz) | 단발(`1발`) / 3점사(`3발`) / 연사(`누르는 동안 반복`, 최대 50발 연속 안전 제한) |
 
 ---
 
@@ -84,38 +86,46 @@ flowchart LR
 | `y` | `float` | `-1.0 ~ +1.0` | O | 하(`-1.0`) / 중앙(`0.0`) / 상(`+1.0`) → Tilt 서보 |
 | `mode` | `string` | `"vel"` \| `"abs"` | O | `"vel"` = 증분/속도 제어, `"abs"` = 절대각 제어 |
 | `center` | `bool` | `true` \| `false` | O | `true` 시 Pan/Tilt 중앙(`135.0°`, `135.0°`) 복귀 명령 |
-| `estop` | `bool` | `true` \| `false` | O | `true` 시 비상정지 활성화 |
+| `estop` | `bool` | `true` \| `false` | O | `true` 시 비상정지 활성화 (서보 정지 및 솔레노이드 즉시 OFF) |
+| `fire` | `bool` | `true` \| `false` | 선택(기본 `false`) | Pi4 GPIO 발사 버튼(`BCM22`) 눌림 상태 (`estop` 시 무조건 `false`) |
+| `fire_mode` | `string` | `"single"` \| `"burst"` \| `"auto"` | 선택(기본 `"single"`) | Pi4 GPIO 모드 전환 버튼(`BCM23`)으로 선택한 발사 모드 (`단발` / `점사(3발)` / `연사`) |
 
 #### JSON 예시
 
 - **오른쪽 위로 이동 (`vel` 모드)**
 
 ```json
-{"seq": 1024, "x": 0.50, "y": 1.00, "mode": "vel", "center": false, "estop": false}
+{"seq": 1024, "x": 0.50, "y": 1.00, "mode": "vel", "center": false, "estop": false, "fire": false, "fire_mode": "single"}
 ```
 
 - **중립/정지 (손을 놓은 상태)**
 
 ```json
-{"seq": 1025, "x": 0.00, "y": 0.00, "mode": "vel", "center": false, "estop": false}
+{"seq": 1025, "x": 0.00, "y": 0.00, "mode": "vel", "center": false, "estop": false, "fire": false, "fire_mode": "single"}
 ```
 
 - **중앙 복귀 요청**
 
 ```json
-{"seq": 1026, "x": 0.00, "y": 0.00, "mode": "vel", "center": true, "estop": false}
+{"seq": 1026, "x": 0.00, "y": 0.00, "mode": "vel", "center": true, "estop": false, "fire": false, "fire_mode": "single"}
 ```
 
 - **비상정지(E-STOP)**
 
 ```json
-{"seq": 1027, "x": 0.00, "y": 0.00, "mode": "vel", "center": false, "estop": true}
+{"seq": 1027, "x": 0.00, "y": 0.00, "mode": "vel", "center": false, "estop": true, "fire": false, "fire_mode": "single"}
+```
+
+- **3점사 발사 요청 (100 ms ON / 100 ms OFF × 3회)**
+
+```json
+{"seq": 1028, "x": 0.00, "y": 0.00, "mode": "vel", "center": false, "estop": false, "fire": true, "fire_mode": "burst"}
 ```
 
 ### 3.2 상태 응답 스키마 (Jetson → Pi, 선택)
 
 ```json
-{"ack_seq": 1024, "pan_deg": 147.5, "tilt_deg": 124.0, "stm_ok": true, "estop": false}
+{"ack_seq": 1028, "pan_deg": 147.5, "tilt_deg": 124.0, "stm_ok": true, "estop": false, "solenoid_active": true, "fire_mode": "burst"}
 ```
 
 | 필드 | 타입 | 설명 |
@@ -125,13 +135,16 @@ flowchart LR
 | `tilt_deg` | `float` | STM32가 보고한 현재 Tilt 각도 (`°`, `0.0 ~ 270.0`) |
 | `stm_ok` | `bool` | STM32 UART 응답 정상 여부 (최근 `500 ms` 이내 STAT 수신 시 `true`) |
 | `estop` | `bool` | 현재 비상정지 상태 |
+| `solenoid_active` | `bool` | STM32 솔레노이드 현재 통전 여부 (`STAT flags bit3`) |
+| `fire_mode` | `string` | STM32 현재 적용된 발사 모드 (`"single"` / `"burst"` / `"auto"`, `STAT flags bit4..5`) |
 
 ### 3.3 Raspberry Pi 담당자 구현 체크리스트
 
 - [ ] 조이스틱 X/Y 원시값을 `-1.0 ~ +1.0`으로 정규화 및 클램핑
 - [ ] 매 전송 시 `seq` 1씩 증가 (`uint32` 래핑)
 - [ ] 입력 변화가 없어도 **최소 20 Hz 이상(권장 30~50 Hz)** 하트비트 겸 주기 송신
-- [ ] `center`, `estop` 버튼 디바운싱/상태 정의 반영
+- [ ] **발사 버튼(GPIO `BCM22`)** 디바운싱 후 `"fire"` 필드 반영
+- [ ] **모드 전환 버튼(GPIO `BCM23`)** 누를 때마다 `"single"` → `"burst"` → `"auto"` 순환 전환 후 `"fire_mode"` 필드 반영
 - [ ] JSON UTF-8 단일 데이터그램으로 Jetson `<JETSON_IP>:5005` 전송
 
 ---
@@ -152,6 +165,7 @@ flowchart LR
 | **Pin 6** 또는 **Pin 9** (`GND`) | **`GND`** | GND | 공통 접지 필수 |
 
 > **주의 (TXB0108 레벨 시프터)**: Jetson 40핀 헤더에는 자동 양방향 레벨 시프터(TXB0108)가 내장되어 있습니다. STM32 핀에 **강한 외부 풀업/풀다운 저항**이 연결되어 있으면 신호가 왜곡될 수 있으므로, STM32 측은 기본 **Push-Pull TX / Pull-up 없는 RX** 구성을 권장합니다.
+|
 
 ### 4.2 명령 프레임: Jetson → STM32 (`12 bytes`)
 
@@ -178,10 +192,12 @@ flowchart LR
 
 | 비트 | 마스크 | 이름 | 설명 |
 | --- | --- | --- | --- |
-| `bit 0` | `0x01` | `ENABLE` | `1`: PWM 출력 활성화, `0`: PWM 출력 해제 |
-| `bit 1` | `0x02` | `ESTOP` | `1`: 비상정지 활성화 (`ENABLE`보다 최우선) |
+| `bit 0` | `0x01` | `ENABLE` | `1`: PWM 및 솔레노이드 출력 활성화, `0`: 출력 해제 (솔레노이드 즉시 OFF) |
+| `bit 1` | `0x02` | `ESTOP` | `1`: 비상정지 활성화 (`ENABLE`보다 최우선, 솔레노이드 즉시 OFF) |
 | `bit 2` | `0x04` | `CENTER` | `1`: Pan/Tilt 중앙(`135.0°`, `135.0°`) 복귀 |
-| `bit 3..7` | `0xF8` | `RESERVED` | `0`으로 유지 |
+| `bit 3` | `0x08` | `FIRE` (`SOLENOID`) | `1`: 발사 버튼 눌림, `0`: 뗌 |
+| `bit 4..5` | `0x30` | `FIRE_MODE` | 발사 모드 2비트 (`0=single(0x00)`, `1=burst(0x10)`, `2=auto(0x20)`, `3=예약`) |
+| `bit 6..7` | `0xC0` | `RESERVED` | `0`으로 유지 |
 
 ### 4.3 상태/응답 프레임: STM32 → Jetson (`12 bytes`, 동일 구조)
 
@@ -191,7 +207,7 @@ flowchart LR
 | `2` | 1B | `msg_id` | `uint8` | `0x81` (STM32 상태/ACK) |
 | `3` | 1B | `ack_seq` | `uint8` | 마지막으로 정상 수신한 명령의 `seq` |
 | `4` | 1B | `status` | `uint8` | 상태 코드 (아래 표 참조) |
-| `5` | 1B | `flags` | `uint8` | `bit0`: PWM 출력중, `bit1`: E-STOP 활성 |
+| `5` | 1B | `flags` | `uint8` | `bit0`: PWM 출력중, `bit1`: E-STOP 활성, `bit3`: 솔레노이드 통전 중, `bit4..5`: 현재 발사 모드 |
 | `6..7` | 2B | `cur_pan` | `int16` (LE) | 현재 Pan 각도 (`0.1°` 단위, 예: `1350` = `135.0°`) |
 | `8..9` | 2B | `cur_tilt` | `int16` (LE) | 현재 Tilt 각도 (`0.1°` 단위, 예: `1350` = `135.0°`) |
 | `10..11` | 2B | `crc16` | `uint16` (LE) | **CRC-16/CCITT-FALSE** (`Byte 2..9`, 총 8B 대상) |
@@ -223,7 +239,16 @@ flowchart LR
 | 중앙 각도 명령 (135.0°) | `id=0x01, seq=1, mode=1, flags=0x01, pan=1350, tilt=1350` | `0x7447` | `AA 55 01 01 01 01 46 05 46 05 47 74` |
 | 조이스틱 속도 (우상) | `id=0x01, seq=2, mode=0, flags=0x01, pan=500, tilt=1000` | `0x77AB` | `AA 55 01 02 00 01 F4 01 E8 03 AB 77` |
 | 비상정지 (E-STOP) | `id=0x01, seq=3, mode=1, flags=0x02, pan=1350, tilt=1350` | `0xFA76` | `AA 55 01 03 01 02 46 05 46 05 76 FA` |
+| 솔레노이드 단발 (`SINGLE`, `VEL`) | `id=0x01, seq=4, mode=0, flags=0x09, pan=0, tilt=0` | `0x1F57` | `AA 55 01 04 00 09 00 00 00 00 57 1F` |
+| 솔레노이드 3점사 (`BURST`, `VEL`) | `id=0x01, seq=5, mode=0, flags=0x19, pan=0, tilt=0` | `0xA36C` | `AA 55 01 05 00 19 00 00 00 00 6C A3` |
+| 솔레노이드 연사 (`AUTO`, `VEL`) | `id=0x01, seq=6, mode=0, flags=0x29, pan=0, tilt=0` | `0x7700` | `AA 55 01 06 00 29 00 00 00 00 00 77` |
+| 중앙 + 트리거 ON (`single`, `ANGLE`) | `id=0x01, seq=4, mode=1, flags=0x09, pan=1350, tilt=1350` | `0x0FCD` | `AA 55 01 04 01 09 46 05 46 05 CD 0F` |
+| 중앙 + 트리거 ON (`burst`, `ANGLE`) | `id=0x01, seq=5, mode=1, flags=0x19, pan=1350, tilt=1350` | `0xB3F6` | `AA 55 01 05 01 19 46 05 46 05 F6 B3` |
+| 중앙 + 트리거 ON (`auto`, `ANGLE`) | `id=0x01, seq=6, mode=1, flags=0x29, pan=1350, tilt=1350` | `0x679A` | `AA 55 01 06 01 29 46 05 46 05 9A 67` |
+| E-STOP (솔레노이드 강제 OFF) | `id=0x01, seq=7, mode=1, flags=0x02, pan=1350, tilt=1350` | `0x3BB0` | `AA 55 01 07 01 02 46 05 46 05 B0 3B` |
 | STM32 상태 응답 (135.0°) | `id=0x81, ack_seq=1, status=0x00, flags=0x01, cur_pan=1350, cur_tilt=1350` | `0xCC66` | `AA 55 81 01 00 01 46 05 46 05 66 CC` |
+| STM32 상태 응답 (단발 통전 중) | `id=0x81, ack_seq=4, status=0x00, flags=0x09, cur_pan=1350, cur_tilt=1350` | `0xB7EC` | `AA 55 81 04 00 09 46 05 46 05 EC B7` |
+| STM32 상태 응답 (3점사 ON) | `id=0x81, ack_seq=5, status=0x00, flags=0x19, cur_pan=1350, cur_tilt=1350` | `0x0BD7` | `AA 55 81 05 00 19 46 05 46 05 D7 0B` |
 
 ---
 
@@ -239,25 +264,60 @@ flowchart LR
 6. **하드웨어 보호 (STM32 최종 방어선)**:
     - 모든 명령 각도를 기구 한계각(`PAN_MIN~MAX`, `TILT_MIN~MAX`)으로 클램핑하고, 클램핑 발생 시 `status = 0x02 (CLAMPED)`를 반환합니다.
     - `20 ms` 주기당 최대 각도 변화량(`SLEW_STEP_DEG10`)을 제한하여 급발진 및 순간 과전류를 방지합니다.
+7. **솔레노이드 발사 모드 및 안전 규약 (`100 ms ON / 100 ms OFF`, 최대 연속 통전 `200 ms` 제한)**:
+    - **단발 (`single`)**: 발사 버튼 `0 → 1` 상승 엣지 1회당 `100 ms ON` → `100 ms OFF` 후 대기 (버튼을 누르고 있어도 1발만 작동)
+    - **점사 (`burst`)**: 발사 버튼 `0 → 1` 상승 엣지 1회당 `100 ms ON / 100 ms OFF`를 **정확히 3회** 수행 후 대기 (버튼을 누르고 있어도 3발 후 정지, 뗐다 다시 눌러야 다음 3점사)
+    - **연사 (`auto`)**: 발사 버튼을 누르고 있는 동안 `100 ms ON / 100 ms OFF` 반복, **버튼을 떼면 즉시 OFF**. 코일 과열 방지를 위해 연속 최대 **50발(약 10초)** 후 자동 정지(버튼을 뗐다 다시 누르면 재개)
+    - **모드 변경 안전 초기화**: 발사 중 모드 변경 시 진행 중이던 펄스를 즉시 OFF하고 상태를 초기화
+    - **코일 과열 보호**: 어떤 이유로든 단일 통전이 `SOLENOID_MAX_CONTINUOUS_ON_MS` (`200 ms`) 이상 지속되면 강제 OFF
+    - **즉시 차단**: `ESTOP=1`, `ENABLE=0`, 또는 UART 워치독 타임아웃(`500 ms`) 발생 시 진행 중인 점사/연사를 즉시 중단하고 OFF 처리
 
 ---
 
 ## 6. 담당자별 레퍼런스 코드
 
-### 6.1 Raspberry Pi (Python UDP 송신 예제)
+### 6.1 Raspberry Pi 4 (기존 GPIO 22/23 버튼: 발사 + 단발/3점사/연사 모드 전환 UDP 송신)
+
+> - **발사 버튼**: 기존 `BCM 22` (물리 핀 15) ↔︎ 스위치 ↔︎ `GND` (내부 풀업)
+> - **모드 전환 버튼**: 기존 `BCM 23` (물리 핀 16) ↔︎ 스위치 ↔︎ `GND` (내부 풀업, 누를 때마다 `single` → `burst3` → `auto` 순환)
 
 ```python
 import json
 import socket
 import time
+from gpiozero import Button  # 라즈베리파이 OS 기본 내장
 
 JETSON_IP = "10.10.16.134"  # 실제 Jetson IP
 JETSON_PORT = 5005
 
+FIRE_BTN_PIN = 22  # 기존 발사 버튼 (BCM 22, 물리 15번)
+MODE_BTN_PIN = 23  # 기존 모드 전환 버튼 (BCM 23, 물리 16번)
+
+FIRE_MODES = ("single", "burst", "auto")  # 단발 -> 점사(3발) -> 연사
+fire_mode_idx = 0
+
+fire_btn = Button(FIRE_BTN_PIN, pull_up=True, bounce_time=0.02)
+mode_btn = Button(MODE_BTN_PIN, pull_up=True, bounce_time=0.05)
+
+def on_mode_button_pressed():
+    global fire_mode_idx
+    fire_mode_idx = (fire_mode_idx + 1) % len(FIRE_MODES)
+    print(f"[PI4] Fire mode -> {FIRE_MODES[fire_mode_idx]}")
+
+mode_btn.when_pressed = on_mode_button_pressed
+
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 seq = 0
 
-def send_joystick(x: float, y: float, mode: str = "vel", center: bool = False, estop: bool = False):
+def send_control(
+    x: float,
+    y: float,
+    mode: str = "vel",
+    center: bool = False,
+    estop: bool = False,
+    fire: bool = False,
+    fire_mode: str = "single",
+):
     global seq
     payload = {
         "seq": seq,
@@ -266,16 +326,29 @@ def send_joystick(x: float, y: float, mode: str = "vel", center: bool = False, e
         "mode": mode,
         "center": bool(center),
         "estop": bool(estop),
+        "fire": bool(fire),
+        "fire_mode": fire_mode,
     }
     sock.sendto(json.dumps(payload).encode("utf-8"), (JETSON_IP, JETSON_PORT))
     seq = (seq + 1) & 0xFFFFFFFF
 
 if __name__ == "__main__":
-    # 50 Hz (20 ms) 송신 예시
-    for _ in range(50):
-        send_joystick(x=0.5, y=1.0, mode="vel")
-        time.sleep(0.02)
-    send_joystick(x=0.0, y=0.0, mode="vel")
+    print(f"[PI4] Ready. Initial fire_mode={FIRE_MODES[fire_mode_idx]}")
+    try:
+        while True:
+            joy_x, joy_y = 0.0, 0.0  # 기존 조이스틱 입력값으로 대체
+            send_control(
+                x=joy_x,
+                y=joy_y,
+                mode="vel",
+                center=False,
+                estop=False,
+                fire=fire_btn.is_pressed,
+                fire_mode=FIRE_MODES[fire_mode_idx],
+            )
+            time.sleep(0.02)  # 50 Hz
+    except KeyboardInterrupt:
+        send_control(0.0, 0.0, mode="vel", fire=False, fire_mode=FIRE_MODES[fire_mode_idx])
 ```
 
 ### 6.2 Jetson Orin Nano (Python CRC-16 및 12B 패킹/언패킹)
@@ -295,6 +368,12 @@ MODE_PWM = 0x02
 FLAG_ENABLE = 0x01
 FLAG_ESTOP = 0x02
 FLAG_CENTER = 0x04
+FLAG_FIRE = 0x08
+FLAG_FIRE_MODE_SHIFT = 4
+FLAG_FIRE_MODE_MASK = 0x30
+
+FIRE_MODE_MAP = {"single": 0, "burst": 1, "auto": 2}
+FIRE_MODE_REV = {0: "single", 1: "burst", 2: "auto"}
 
 ANGLE_MIN_DEG10 = 0
 ANGLE_MAX_DEG10 = 2700
@@ -311,13 +390,36 @@ def crc16_ccitt(data: bytes) -> int:
                 crc = (crc << 1) & 0xFFFF
     return crc
 
+def build_flags(
+    enable: bool = True,
+    estop: bool = False,
+    center: bool = False,
+    fire: bool = False,
+    fire_mode: str = "single",
+) -> int:
+    flags = 0
+    if enable:
+        flags |= FLAG_ENABLE
+    if estop:
+        flags |= FLAG_ESTOP
+    if center:
+        flags |= FLAG_CENTER
+    if fire:
+        flags |= FLAG_FIRE
+    fm = FIRE_MODE_MAP.get(fire_mode, 0)
+    flags |= (fm << FLAG_FIRE_MODE_SHIFT) & FLAG_FIRE_MODE_MASK
+    return flags
+
 def pack_servo_cmd(seq: int, mode: int, flags: int, pan: int, tilt: int) -> bytes:
     body = struct.pack("<BBBBhh", MSG_CMD, seq & 0xFF, mode & 0xFF, flags & 0xFF, pan, tilt)
     crc = crc16_ccitt(body)
     return SOF + body + struct.pack("<H", crc)
 
 def unpack_servo_stat(frame: bytes) -> Optional[Tuple[int, int, int, int, int]]:
-    """Returns (ack_seq, status, flags, cur_pan, cur_tilt) or None if invalid."""
+    """Returns (ack_seq, status, flags, cur_pan, cur_tilt) or None if invalid.
+    solenoid_active = bool(flags & FLAG_FIRE)
+    fire_mode = FIRE_MODE_REV.get((flags & FLAG_FIRE_MODE_MASK) >> FLAG_FIRE_MODE_SHIFT, "single")
+    """
     if len(frame) != 12 or frame[:2] != SOF:
         return None
     body = frame[2:10]
@@ -336,18 +438,21 @@ def unpack_servo_stat(frame: bytes) -> Optional[Tuple[int, int, int, int, int]]:
 #include <stdint.h>
 #include <stdbool.h>
 
-#define SERVO_SOF0         0xAAu
-#define SERVO_SOF1         0x55u
-#define SERVO_MSG_CMD      0x01u
-#define SERVO_MSG_STAT     0x81u
+#define SERVO_SOF0                 0xAAu
+#define SERVO_SOF1                 0x55u
+#define SERVO_MSG_CMD              0x01u
+#define SERVO_MSG_STAT             0x81u
 
-#define SERVO_MODE_VEL     0x00u
-#define SERVO_MODE_ANGLE   0x01u
-#define SERVO_MODE_PWM     0x02u
+#define SERVO_MODE_VEL             0x00u
+#define SERVO_MODE_ANGLE           0x01u
+#define SERVO_MODE_PWM             0x02u
 
-#define SERVO_FLAG_ENABLE  0x01u
-#define SERVO_FLAG_ESTOP   0x02u
-#define SERVO_FLAG_CENTER  0x04u
+#define SERVO_FLAG_ENABLE          0x01u
+#define SERVO_FLAG_ESTOP           0x02u
+#define SERVO_FLAG_CENTER          0x04u
+#define SERVO_FLAG_SOLENOID        0x08u
+#define SERVO_FLAG_FIRE_MODE_SHIFT 4u
+#define SERVO_FLAG_FIRE_MODE_MASK  0x30u
 
 #define SERVO_STAT_OK      0x00u
 #define SERVO_STAT_CRC_ERR 0x01u
@@ -366,7 +471,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  msg_id;   /* 0x01: CMD, 0x81: STAT */
     uint8_t  seq;      /* 0..255 (STAT에서는 ack_seq) */
     uint8_t  mode;     /* CMD: 0=vel, 1=angle(0.1deg), 2=pwm(us) | STAT: status */
-    uint8_t  flags;    /* bit0=enable, bit1=estop, bit2=center */
+    uint8_t  flags;    /* bit0=enable, bit1=estop, bit2=center, bit3=solenoid, bit4..5=fire_mode */
     int16_t  pan;      /* Left/Right (STAT에서는 cur_pan) */
     int16_t  tilt;     /* Down/Up (STAT에서는 cur_tilt) */
     uint16_t crc16;    /* CRC-16/CCITT-FALSE over bytes [2..9] */
@@ -441,3 +546,7 @@ uint16_t angle_0p1deg_to_pwm_us(int16_t angle_0p1) {
     - 기구 한계각(`0.0° ~ 270.0°`) 초과 명령 시 클램핑 및 `status = 0x02` 확인
     - Pi 송신 중단 후 `300 ms` 정지, Jetson 송신 중단 후 `500 ms` 홀드(`status = 0x03`) 확인
     - `ESTOP` 전송 시 즉시 정지 및 `status = 0x04` 확인
+5. **솔레노이드 발사 모드 (단발 / 3점사 / 연사, 100 ms 간격) 검증**
+    - PC 시리얼(`USART3`, 115200)에서 `M` 입력 시 `SOL:MODE=SINGLE` → `BURST3` → `AUTO` 순환 확인, `F` 또는 보드 `B1(PC13)` 입력 시 현재 모드대로 `100 ms ON / 100 ms OFF` 동작 및 `LD3` 점멸 확인
+    - UART2(`PD5/PD6`)로 단발(`AA 55 01 04 00 09 00 00 00 00 57 1F`), 3점사(`AA 55 01 05 00 19 00 00 00 00 6C A3`), 연사(`AA 55 01 06 00 29 00 00 00 00 00 77`) 벡터 전송 시 동작 확인
+    - Pi4 모드 버튼(`BCM 23`)으로 모드 전환 후 발사 버튼(`BCM 22`) 입력 시 단발(1회)·3점사(3회)·연사(누르는 동안 반복) 및 `ESTOP` 즉시 차단 확인
