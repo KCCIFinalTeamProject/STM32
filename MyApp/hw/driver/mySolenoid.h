@@ -13,7 +13,7 @@
 #define SOLENOID_ON_MS                 100u  /* 1회 통전 시간 (ms, 기구 특성에 맞게 80~100ms 튜닝 가능) */
 #define SOLENOID_OFF_MS                100u  /* 발사 간 휴지 시간 (ms) */
 #define SOLENOID_BURST_SHOTS           3u    /* 점사 발수 */
-#define SOLENOID_MAX_CONTINUOUS_ON_MS  200u  /* 코일 보호용 최대 연속 통전 제한 (ms) */
+#define SOLENOID_MAX_CONTINUOUS_ON_MS  300u  /* 코일 보호용 최대 연속 통전 제한 (ms) */
 #define SOLENOID_AUTO_MAX_SHOTS        50u   /* 연사 연속 최대 발수 제한 (약 10초, 코일 과열 보호; 0=무제한) */
 #define SOLENOID_LOCAL_BTN_DEBOUNCE_MS 20u   /* 보드 USER_Btn(PC13) 디바운스 (ms) */
 
@@ -40,6 +40,7 @@ bool solenoidTriggerOnce(void);
 /* 상태 조회 (STAT 0x81 flags 반영 및 로그용) */
 bool solenoidIsActive(void);
 SolenoidFireMode_t solenoidGetMode(void);
+uint8_t solenoidGetShotSeq(void);
 const char *solenoidModeName(SolenoidFireMode_t mode);
 
 #endif

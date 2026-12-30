@@ -81,13 +81,14 @@ static void reportPosition(void)
 {
     uint16_t pan_us = angleDeg10ToPwmUs(pan_cur_deg10);
     uint16_t tilt_us = angleDeg10ToPwmUs(tilt_cur_deg10);
-    printf("PT:pan=%uus(%d.%ddeg) tilt=%uus(%d.%ddeg) target=%d.%d/%d.%d pwm=%u estop=%u sol=%u(%s) test=%u\r\n",
+    printf("PT:pan=%uus(%d.%ddeg) tilt=%uus(%d.%ddeg) target=%d.%d/%d.%d pwm=%u estop=%u sol=%u(%s) shot=%u test=%u\r\n",
            (unsigned)pan_us, pan_cur_deg10 / 10, pan_cur_deg10 % 10,
            (unsigned)tilt_us, tilt_cur_deg10 / 10, tilt_cur_deg10 % 10,
            pan_target_deg10 / 10, pan_target_deg10 % 10,
            tilt_target_deg10 / 10, tilt_target_deg10 % 10,
            enabled ? 1u : 0u, estop_latched ? 1u : 0u,
            solenoidIsActive() ? 1u : 0u, solenoidModeName(solenoidGetMode()),
+           (unsigned)solenoidGetShotSeq(),
            testing ? 1u : 0u);
     printf(">pan_us:%u\r\n>tilt_us:%u\r\n>pan_deg:%d.%d\r\n>tilt_deg:%d.%d\r\n",
            (unsigned)pan_us, (unsigned)tilt_us,
@@ -244,11 +245,11 @@ void panTiltGetStatus(int16_t *cur_pan_deg10, int16_t *cur_tilt_deg10, uint8_t *
     if (cur_pan_deg10) *cur_pan_deg10 = pan_cur_deg10;
     if (cur_tilt_deg10) *cur_tilt_deg10 = tilt_cur_deg10;
     if (flags_out) {
-        uint8_t f = 0;
+        uint8_t f = 0u;
         if (enabled) f |= SERVO_FLAG_ENABLE;
         if (estop_latched) f |= SERVO_FLAG_ESTOP;
-        if (solenoidIsActive()) f |= SERVO_FLAG_SOLENOID;
-        f |= (uint8_t)(((uint8_t)solenoidGetMode() << SERVO_FLAG_FIRE_MODE_SHIFT) & SERVO_FLAG_FIRE_MODE_MASK);
+        if (solenoidIsActive()) f |= SERVO_FLAG_FIRE;
+        f |= (uint8_t)((solenoidGetShotSeq() & 0x0Fu) << SERVO_STAT_SHOT_SEQ_SHIFT);
         *flags_out = f;
     }
 }

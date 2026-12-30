@@ -21,7 +21,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  msg_id;   /* 0x01: CMD, 0x81: STAT */
     uint8_t  seq;      /* CMD: seq, STAT: ack_seq */
     uint8_t  mode;     /* CMD: mode(0=vel,1=angle,2=pwm), STAT: status */
-    uint8_t  flags;    /* bit0=enable, bit1=estop, bit2=center, bit3=solenoid, bit4..5=fire_mode */
+    uint8_t  flags;    /* CMD: bit0=enable, bit1=estop, bit2=center, bit3=fire, bit4..5=fire_mode | STAT: bit3=sol_on, bit4..7=shot_seq */
     int16_t  pan;      /* LE */
     int16_t  tilt;     /* LE */
     uint16_t crc16;    /* CRC-16/CCITT-FALSE over bytes [2..9], LE */

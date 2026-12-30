@@ -21,9 +21,11 @@
 #define SERVO_FLAG_ESTOP           0x02u
 #define SERVO_FLAG_CENTER          0x04u
 #define SERVO_FLAG_SOLENOID        0x08u
-#define SERVO_FLAG_FIRE            SERVO_FLAG_SOLENOID /* v1.2 프로토콜 별칭 */
+#define SERVO_FLAG_FIRE            SERVO_FLAG_SOLENOID /* CMD: 트리거(1/0) | STAT: 실제 솔레노이드 ON/OFF */
 #define SERVO_FLAG_FIRE_MODE_SHIFT 4u
-#define SERVO_FLAG_FIRE_MODE_MASK  0x30u /* bit4..5: 0=SINGLE, 1=BURST(3발), 2=AUTO */
+#define SERVO_FLAG_FIRE_MODE_MASK  0x30u /* CMD bit4..5: 0=SINGLE, 1=BURST(3발), 2=AUTO */
+#define SERVO_STAT_SHOT_SEQ_SHIFT  4u
+#define SERVO_STAT_SHOT_SEQ_MASK   0xF0u /* STAT bit4..7: 실제 솔레노이드 ON 4비트 순환 카운터(0..15) */
 
 #define SERVO_STAT_OK      0x00u
 #define SERVO_STAT_CRC_ERR 0x01u

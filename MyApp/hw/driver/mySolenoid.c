@@ -18,6 +18,7 @@ static bool inhibited;
 static bool manual_once_active;
 static uint8_t remaining_shots;
 static uint16_t auto_shot_count;
+static uint8_t shot_seq; /* 실제 솔레노이드 ON 횟수 4비트 순환 카운터 (0..15) */
 static uint32_t state_tick;
 static uint32_t on_start_tick;
 
@@ -34,6 +35,7 @@ static void writeOutput(bool on, uint32_t now)
     if (on) {
         if (!gpio_on) {
             gpio_on = true;
+            shot_seq = (uint8_t)((shot_seq + 1u) & 0x0Fu);
             on_start_tick = now;
         }
     } else {
@@ -158,6 +160,7 @@ void solenoidInit(void)
     manual_once_active = false;
     remaining_shots = 0u;
     auto_shot_count = 0u;
+    shot_seq = 0u;
     state_tick = now;
     on_start_tick = now;
     writeOutput(false, now);
@@ -301,4 +304,9 @@ bool solenoidIsActive(void)
 SolenoidFireMode_t solenoidGetMode(void)
 {
     return fire_mode;
+}
+
+uint8_t solenoidGetShotSeq(void)
+{
+    return (uint8_t)(shot_seq & 0x0Fu);
 }
