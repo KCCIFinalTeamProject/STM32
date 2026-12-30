@@ -125,7 +125,7 @@ flowchart LR
 ### 3.2 상태 응답 스키마 (Jetson → Pi, 선택)
 
 ```json
-{"ack_seq": 1028, "pan_deg": 147.5, "tilt_deg": 124.0, "stm_ok": true, "estop": false, "solenoid_active": true, "fire_mode": "burst"}
+{"ack_seq": 1028, "pan_deg": 147.5, "tilt_deg": 124.0, "stm_ok": true, "estop": false, "sol_on": true, "shot_count": 5}
 ```
 
 | 필드 | 타입 | 설명 |
@@ -135,8 +135,8 @@ flowchart LR
 | `tilt_deg` | `float` | STM32가 보고한 현재 Tilt 각도 (`°`, `0.0 ~ 270.0`) |
 | `stm_ok` | `bool` | STM32 UART 응답 정상 여부 (최근 `500 ms` 이내 STAT 수신 시 `true`) |
 | `estop` | `bool` | 현재 비상정지 상태 |
-| `solenoid_active` | `bool` | STM32 솔레노이드 현재 통전 여부 (`STAT flags bit3`) |
-| `fire_mode` | `string` | STM32 현재 적용된 발사 모드 (`"single"` / `"burst"` / `"auto"`, `STAT flags bit4..5`) |
+| `sol_on` | `bool` | STM32 솔레노이드 실제 통전 상태 (`STAT flags bit3`) → Pi `BCM17` LED |
+| `shot_count` | `uint32` | STM32 누적 실제 발사 횟수 (`STAT flags bit4..7` `shot_seq` 4비트 순환 카운터 기반 복원) |
 
 ### 3.3 Raspberry Pi 담당자 구현 체크리스트
 
@@ -207,7 +207,7 @@ flowchart LR
 | `2` | 1B | `msg_id` | `uint8` | `0x81` (STM32 상태/ACK) |
 | `3` | 1B | `ack_seq` | `uint8` | 마지막으로 정상 수신한 명령의 `seq` |
 | `4` | 1B | `status` | `uint8` | 상태 코드 (아래 표 참조) |
-| `5` | 1B | `flags` | `uint8` | `bit0`: PWM 출력중, `bit1`: E-STOP 활성, `bit3`: 솔레노이드 통전 중, `bit4..5`: 현재 발사 모드 |
+| `5` | 1B | `flags` | `uint8` | `bit0`: PWM 출력중, `bit1`: E-STOP 활성, `bit3`: 솔레노이드 실제 통전(`sol_on`), `bit4..7`: 실제 발사 4비트 순환 카운터(`shot_seq`, `0..15`) |
 | `6..7` | 2B | `cur_pan` | `int16` (LE) | 현재 Pan 각도 (`0.1°` 단위, 예: `1350` = `135.0°`) |
 | `8..9` | 2B | `cur_tilt` | `int16` (LE) | 현재 Tilt 각도 (`0.1°` 단위, 예: `1350` = `135.0°`) |
 | `10..11` | 2B | `crc16` | `uint16` (LE) | **CRC-16/CCITT-FALSE** (`Byte 2..9`, 총 8B 대상) |
@@ -246,9 +246,9 @@ flowchart LR
 | 중앙 + 트리거 ON (`burst`, `ANGLE`) | `id=0x01, seq=5, mode=1, flags=0x19, pan=1350, tilt=1350` | `0xB3F6` | `AA 55 01 05 01 19 46 05 46 05 F6 B3` |
 | 중앙 + 트리거 ON (`auto`, `ANGLE`) | `id=0x01, seq=6, mode=1, flags=0x29, pan=1350, tilt=1350` | `0x679A` | `AA 55 01 06 01 29 46 05 46 05 9A 67` |
 | E-STOP (솔레노이드 강제 OFF) | `id=0x01, seq=7, mode=1, flags=0x02, pan=1350, tilt=1350` | `0x3BB0` | `AA 55 01 07 01 02 46 05 46 05 B0 3B` |
-| STM32 상태 응답 (135.0°) | `id=0x81, ack_seq=1, status=0x00, flags=0x01, cur_pan=1350, cur_tilt=1350` | `0xCC66` | `AA 55 81 01 00 01 46 05 46 05 66 CC` |
-| STM32 상태 응답 (단발 통전 중) | `id=0x81, ack_seq=4, status=0x00, flags=0x09, cur_pan=1350, cur_tilt=1350` | `0xB7EC` | `AA 55 81 04 00 09 46 05 46 05 EC B7` |
-| STM32 상태 응답 (3점사 ON) | `id=0x81, ack_seq=5, status=0x00, flags=0x19, cur_pan=1350, cur_tilt=1350` | `0x0BD7` | `AA 55 81 05 00 19 46 05 46 05 D7 0B` |
+| STM32 상태 응답 (135.0°, `shot_seq=0`) | `id=0x81, ack_seq=1, status=0x00, flags=0x01, cur_pan=1350, cur_tilt=1350` | `0xCC66` | `AA 55 81 01 00 01 46 05 46 05 66 CC` |
+| STM32 상태 응답 (통전 중, `shot_seq=3`) | `id=0x81, ack_seq=4, status=0x00, flags=0x39, cur_pan=1350, cur_tilt=1350` | `0xBB02` | `AA 55 81 04 00 39 46 05 46 05 02 BB` |
+| STM32 상태 응답 (발사 완료/OFF, `shot_seq=3`) | `id=0x81, ack_seq=4, status=0x00, flags=0x31, cur_pan=1350, cur_tilt=1350` | `0xB92F` | `AA 55 81 04 00 31 46 05 46 05 2F B9` |
 
 ---
 
@@ -264,12 +264,12 @@ flowchart LR
 6. **하드웨어 보호 (STM32 최종 방어선)**:
     - 모든 명령 각도를 기구 한계각(`PAN_MIN~MAX`, `TILT_MIN~MAX`)으로 클램핑하고, 클램핑 발생 시 `status = 0x02 (CLAMPED)`를 반환합니다.
     - `20 ms` 주기당 최대 각도 변화량(`SLEW_STEP_DEG10`)을 제한하여 급발진 및 순간 과전류를 방지합니다.
-7. **솔레노이드 발사 모드 및 안전 규약 (`100 ms ON / 100 ms OFF`, 최대 연속 통전 `200 ms` 제한)**:
+7. **솔레노이드 발사 모드 및 안전 규약 (`100 ms ON / 100 ms OFF`, 최대 연속 통전 `300 ms` 제한)**:
     - **단발 (`single`)**: 발사 버튼 `0 → 1` 상승 엣지 1회당 `100 ms ON` → `100 ms OFF` 후 대기 (버튼을 누르고 있어도 1발만 작동)
     - **점사 (`burst`)**: 발사 버튼 `0 → 1` 상승 엣지 1회당 `100 ms ON / 100 ms OFF`를 **정확히 3회** 수행 후 대기 (버튼을 누르고 있어도 3발 후 정지, 뗐다 다시 눌러야 다음 3점사)
     - **연사 (`auto`)**: 발사 버튼을 누르고 있는 동안 `100 ms ON / 100 ms OFF` 반복, **버튼을 떼면 즉시 OFF**. 코일 과열 방지를 위해 연속 최대 **50발(약 10초)** 후 자동 정지(버튼을 뗐다 다시 누르면 재개)
     - **모드 변경 안전 초기화**: 발사 중 모드 변경 시 진행 중이던 펄스를 즉시 OFF하고 상태를 초기화
-    - **코일 과열 보호**: 어떤 이유로든 단일 통전이 `SOLENOID_MAX_CONTINUOUS_ON_MS` (`200 ms`) 이상 지속되면 강제 OFF
+    - **코일 과열 보호**: 어떤 이유로든 단일 통전이 `SOLENOID_MAX_CONTINUOUS_ON_MS` (`300 ms`) 이상 지속되면 강제 OFF
     - **즉시 차단**: `ESTOP=1`, `ENABLE=0`, 또는 UART 워치독 타임아웃(`500 ms`) 발생 시 진행 중인 점사/연사를 즉시 중단하고 OFF 처리
 
 ---
@@ -417,8 +417,8 @@ def pack_servo_cmd(seq: int, mode: int, flags: int, pan: int, tilt: int) -> byte
 
 def unpack_servo_stat(frame: bytes) -> Optional[Tuple[int, int, int, int, int]]:
     """Returns (ack_seq, status, flags, cur_pan, cur_tilt) or None if invalid.
-    solenoid_active = bool(flags & FLAG_FIRE)
-    fire_mode = FIRE_MODE_REV.get((flags & FLAG_FIRE_MODE_MASK) >> FLAG_FIRE_MODE_SHIFT, "single")
+    sol_on = bool(flags & FLAG_FIRE)
+    shot_seq = (flags >> 4) & 0x0F
     """
     if len(frame) != 12 or frame[:2] != SOF:
         return None
@@ -451,8 +451,11 @@ def unpack_servo_stat(frame: bytes) -> Optional[Tuple[int, int, int, int, int]]:
 #define SERVO_FLAG_ESTOP           0x02u
 #define SERVO_FLAG_CENTER          0x04u
 #define SERVO_FLAG_SOLENOID        0x08u
+#define SERVO_FLAG_FIRE            SERVO_FLAG_SOLENOID
 #define SERVO_FLAG_FIRE_MODE_SHIFT 4u
 #define SERVO_FLAG_FIRE_MODE_MASK  0x30u
+#define SERVO_STAT_SHOT_SEQ_SHIFT  4u
+#define SERVO_STAT_SHOT_SEQ_MASK   0xF0u
 
 #define SERVO_STAT_OK      0x00u
 #define SERVO_STAT_CRC_ERR 0x01u
@@ -471,7 +474,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  msg_id;   /* 0x01: CMD, 0x81: STAT */
     uint8_t  seq;      /* 0..255 (STAT에서는 ack_seq) */
     uint8_t  mode;     /* CMD: 0=vel, 1=angle(0.1deg), 2=pwm(us) | STAT: status */
-    uint8_t  flags;    /* bit0=enable, bit1=estop, bit2=center, bit3=solenoid, bit4..5=fire_mode */
+    uint8_t  flags;    /* CMD: bit0=enable, bit1=estop, bit2=center, bit3=fire, bit4..5=fire_mode | STAT: bit3=sol_on, bit4..7=shot_seq */
     int16_t  pan;      /* Left/Right (STAT에서는 cur_pan) */
     int16_t  tilt;     /* Down/Up (STAT에서는 cur_tilt) */
     uint16_t crc16;    /* CRC-16/CCITT-FALSE over bytes [2..9] */
