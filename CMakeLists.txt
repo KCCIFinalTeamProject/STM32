@@ -74,6 +74,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     MyApp/hw/driver/myJetson.c
     MyApp/hw/driver/myGps.c
     MyApp/hw/driver/myPanTilt.c
+    MyApp/hw/driver/mySolenoid.c
 )
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     MyApp/ap

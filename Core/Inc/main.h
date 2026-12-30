@@ -115,6 +115,10 @@ void Error_Handler(void);
 #define LD2_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
+#ifndef SOLENOID_Pin
+#define SOLENOID_Pin GPIO_PIN_14
+#define SOLENOID_GPIO_Port GPIOD
+#endif
 
 /* USER CODE END Private defines */
 

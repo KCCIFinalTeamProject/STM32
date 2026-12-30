@@ -4,6 +4,7 @@
 #include "myMpu6050.h"
 #include "myGps.h"
 #include "myPanTilt.h"
+#include "mySolenoid.h"
 #include "usart.h"
 #include <stdio.h>
 
@@ -38,9 +39,10 @@ static void plotValue(const char *name, float value)
 void apInit(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    printf("\r\nFW:GPS_MPU_PANTILT_V4\r\n");
+    printf("\r\nFW:GPS_MPU_PANTILT_SOLENOID_V5\r\n");
     printf("\r\nGPS/MPU test: MPU-6050 on I2C1 PB8/PB9, 400kHz, addr=0x68\r\n");
     printf("Accel: g | Gyro: deg/s\r\n");
+    solenoidInit();
     jetsonInit();
     panTiltInit();
     gpsInit(&huart6);
@@ -52,6 +54,7 @@ void apInit(void)
 
 void apMain(void)
 {
+    solenoidUpdate();
     jetsonUpdate();
     panTiltUpdate();
     gpsUpdate();
@@ -67,7 +70,6 @@ void apMain(void)
             sensor_ready = mpu6050Init();
             last_retry = HAL_GetTick();
         }
-        HAL_Delay(1);
         return;
     }
     if (now - last_sample >= SAMPLE_INTERVAL_MS) {
@@ -90,7 +92,6 @@ void apMain(void)
             last_retry = HAL_GetTick();
         }
     }
-    HAL_Delay(1);
 }
 
 /* UART6은 GPS, UART3는 PC 팬틸트 명령 수신으로 분배한다. */

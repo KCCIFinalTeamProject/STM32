@@ -21,7 +21,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  msg_id;   /* 0x01: CMD, 0x81: STAT */
     uint8_t  seq;      /* CMD: seq, STAT: ack_seq */
     uint8_t  mode;     /* CMD: mode(0=vel,1=angle,2=pwm), STAT: status */
-    uint8_t  flags;    /* bit0=enable, bit1=estop, bit2=center */
+    uint8_t  flags;    /* bit0=enable, bit1=estop, bit2=center, bit3=solenoid, bit4..5=fire_mode */
     int16_t  pan;      /* LE */
     int16_t  tilt;     /* LE */
     uint16_t crc16;    /* CRC-16/CCITT-FALSE over bytes [2..9], LE */
@@ -166,7 +166,7 @@ void jetsonInit(void)
     last_watchdog_report_tick = last_cmd_tick;
     crc_error_count = 0;
     armRx();
-    printf("JETSON:BIN12_CRC16 ready on USART2(PD5/PD6) 115200 8N1 (0..270.0deg)\r\n");
+    printf("JETSON:BIN12_CRC16 ready on USART2(PD5/PD6) 115200 8N1 (0..270.0deg + solenoid)\r\n");
 }
 
 void jetsonRxError(void)

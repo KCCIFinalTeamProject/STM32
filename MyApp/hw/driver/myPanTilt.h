@@ -17,9 +17,13 @@
 #define SERVO_MODE_ANGLE   0x01u
 #define SERVO_MODE_PWM     0x02u
 
-#define SERVO_FLAG_ENABLE  0x01u
-#define SERVO_FLAG_ESTOP   0x02u
-#define SERVO_FLAG_CENTER  0x04u
+#define SERVO_FLAG_ENABLE          0x01u
+#define SERVO_FLAG_ESTOP           0x02u
+#define SERVO_FLAG_CENTER          0x04u
+#define SERVO_FLAG_SOLENOID        0x08u
+#define SERVO_FLAG_FIRE            SERVO_FLAG_SOLENOID /* v1.2 프로토콜 별칭 */
+#define SERVO_FLAG_FIRE_MODE_SHIFT 4u
+#define SERVO_FLAG_FIRE_MODE_MASK  0x30u /* bit4..5: 0=SINGLE, 1=BURST(3발), 2=AUTO */
 
 #define SERVO_STAT_OK      0x00u
 #define SERVO_STAT_CRC_ERR 0x01u

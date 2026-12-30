@@ -1,4 +1,5 @@
 #include "myPanTilt.h"
+#include "mySolenoid.h"
 #include "tim.h"
 #include "usart.h"
 #include <stdio.h>
@@ -80,12 +81,14 @@ static void reportPosition(void)
 {
     uint16_t pan_us = angleDeg10ToPwmUs(pan_cur_deg10);
     uint16_t tilt_us = angleDeg10ToPwmUs(tilt_cur_deg10);
-    printf("PT:pan=%uus(%d.%ddeg) tilt=%uus(%d.%ddeg) target=%d.%d/%d.%d pwm=%u estop=%u test=%u\r\n",
+    printf("PT:pan=%uus(%d.%ddeg) tilt=%uus(%d.%ddeg) target=%d.%d/%d.%d pwm=%u estop=%u sol=%u(%s) test=%u\r\n",
            (unsigned)pan_us, pan_cur_deg10 / 10, pan_cur_deg10 % 10,
            (unsigned)tilt_us, tilt_cur_deg10 / 10, tilt_cur_deg10 % 10,
            pan_target_deg10 / 10, pan_target_deg10 % 10,
            tilt_target_deg10 / 10, tilt_target_deg10 % 10,
-           enabled ? 1u : 0u, estop_latched ? 1u : 0u, testing ? 1u : 0u);
+           enabled ? 1u : 0u, estop_latched ? 1u : 0u,
+           solenoidIsActive() ? 1u : 0u, solenoidModeName(solenoidGetMode()),
+           testing ? 1u : 0u);
     printf(">pan_us:%u\r\n>tilt_us:%u\r\n>pan_deg:%d.%d\r\n>tilt_deg:%d.%d\r\n",
            (unsigned)pan_us, (unsigned)tilt_us,
            pan_cur_deg10 / 10, pan_cur_deg10 % 10,
@@ -102,7 +105,7 @@ static void printHelp(void)
            (unsigned)SERVO_MIN_US, (unsigned)SERVO_MAX_US,
            (unsigned)SERVO_CENTER_US,
            SERVO_CENTER_DEG10 / 10, SERVO_CENTER_DEG10 % 10);
-    printf("PT:A/D=pan -/+%d.%ddeg, W/S=tilt +/-%d.%ddeg, C=center, T=test, X=stop, 0=PWM off, 1=PWM on, ?=help\r\n",
+    printf("PT:A/D=pan -/+%d.%ddeg, W/S=tilt +/-%d.%ddeg, C=center, F=fire, M=fire mode, T=test, X=stop, 0=PWM off, 1=PWM on, ?=help\r\n",
            MANUAL_STEP_DEG10 / 10, MANUAL_STEP_DEG10 % 10,
            MANUAL_STEP_DEG10 / 10, MANUAL_STEP_DEG10 % 10);
 }
@@ -142,6 +145,8 @@ static int16_t stepToward(int16_t current, int16_t target, int16_t max_step)
 uint8_t panTiltApplyRemote(uint8_t mode, uint8_t flags, int16_t pan, int16_t tilt)
 {
     bool clamped = false;
+    bool sol_req = (flags & SERVO_FLAG_SOLENOID) != 0u;
+    SolenoidFireMode_t fire_mode = (SolenoidFireMode_t)((flags & SERVO_FLAG_FIRE_MODE_MASK) >> SERVO_FLAG_FIRE_MODE_SHIFT);
     testing = false;
     waiting = false;
 
@@ -153,11 +158,13 @@ uint8_t panTiltApplyRemote(uint8_t mode, uint8_t flags, int16_t pan, int16_t til
         vel_tilt_raw = 0;
         pan_target_deg10 = pan_cur_deg10;
         tilt_target_deg10 = tilt_cur_deg10;
+        solenoidForceOff(sol_req, true);
         return SERVO_STAT_ESTOP;
     }
     if (estop_latched) {
         /* estop=0 이어도 VEL 모드면 중립(0, 0)일 때만 해제 */
         if (mode == SERVO_MODE_VEL && (pan != 0 || tilt != 0)) {
+            solenoidForceOff(sol_req, true);
             return SERVO_STAT_ESTOP;
         }
         estop_latched = false;
@@ -171,11 +178,15 @@ uint8_t panTiltApplyRemote(uint8_t mode, uint8_t flags, int16_t pan, int16_t til
         pan_target_deg10 = pan_cur_deg10;
         tilt_target_deg10 = tilt_cur_deg10;
         if (enabled) stopPwm();
+        solenoidForceOff(sol_req, true);
         return SERVO_STAT_OK;
     }
     if (!enabled) {
         enabled = startPwm();
     }
+
+    /* 2.5) 솔레노이드 발사 모드(단발/3점사/연사) 및 트리거 반영 */
+    solenoidSetRemote(sol_req, fire_mode);
 
     /* 3) CENTER 플래그 */
     if (flags & SERVO_FLAG_CENTER) {
@@ -225,6 +236,7 @@ void panTiltOnWatchdogTimeout(void)
     vel_tilt_raw = 0;
     pan_target_deg10 = pan_cur_deg10;
     tilt_target_deg10 = tilt_cur_deg10;
+    solenoidForceOff(false, false);
 }
 
 void panTiltGetStatus(int16_t *cur_pan_deg10, int16_t *cur_tilt_deg10, uint8_t *flags_out)
@@ -235,6 +247,8 @@ void panTiltGetStatus(int16_t *cur_pan_deg10, int16_t *cur_tilt_deg10, uint8_t *
         uint8_t f = 0;
         if (enabled) f |= SERVO_FLAG_ENABLE;
         if (estop_latched) f |= SERVO_FLAG_ESTOP;
+        if (solenoidIsActive()) f |= SERVO_FLAG_SOLENOID;
+        f |= (uint8_t)(((uint8_t)solenoidGetMode() << SERVO_FLAG_FIRE_MODE_SHIFT) & SERVO_FLAG_FIRE_MODE_MASK);
         *flags_out = f;
     }
 }
@@ -251,18 +265,33 @@ static void processCommand(uint8_t c)
         vel_pan_raw = vel_tilt_raw = 0;
         pan_target_deg10 = pan_cur_deg10;
         tilt_target_deg10 = tilt_cur_deg10;
+        solenoidForceOff(false, true);
         stopPwm();
         reportPosition();
         return;
     }
     if (c == '1') {
         estop_latched = false;
+        solenoidSetInhibit(false);
         if (!enabled) enabled = startPwm();
         last_move = HAL_GetTick();
         reportPosition();
         return;
     }
+    if (c == 'M') {
+        (void)solenoidCycleMode();
+        reportPosition();
+        return;
+    }
     if (!enabled) { printf("PT:PWM_OFF Send 1 to enable.\r\n"); return; }
+    if (c == 'F') {
+        if (estop_latched) {
+            printf("SOL:BLOCKED_ESTOP\r\n");
+        } else if (!solenoidTriggerOnce()) {
+            printf("SOL:BUSY\r\n");
+        }
+        return;
+    }
     vel_mode_active = false;
     vel_pan_raw = vel_tilt_raw = 0;
     switch (c) {
@@ -271,7 +300,12 @@ static void processCommand(uint8_t c)
     case 'W': testing = false; tilt_target_deg10 = clampInt16((int32_t)tilt_target_deg10 + MANUAL_STEP_DEG10, TILT_MIN_DEG10, TILT_MAX_DEG10, NULL); break;
     case 'S': testing = false; tilt_target_deg10 = clampInt16((int32_t)tilt_target_deg10 - MANUAL_STEP_DEG10, TILT_MIN_DEG10, TILT_MAX_DEG10, NULL); break;
     case 'C': testing = false; pan_target_deg10 = tilt_target_deg10 = SERVO_CENTER_DEG10; break;
-    case 'X': testing = false; pan_target_deg10 = pan_cur_deg10; tilt_target_deg10 = tilt_cur_deg10; break;
+    case 'X':
+        testing = false;
+        pan_target_deg10 = pan_cur_deg10;
+        tilt_target_deg10 = tilt_cur_deg10;
+        solenoidForceOff(false, false);
+        break;
     case 'T':
         testing = true; waiting = false; test_step = 0;
         pan_target_deg10 = clampInt16(test_points_deg10[0][0], PAN_MIN_DEG10, PAN_MAX_DEG10, NULL);
